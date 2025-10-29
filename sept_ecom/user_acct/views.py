@@ -1,7 +1,3 @@
-# from django.shortcuts import render
-
-# # Create your views here.
-
 
 from django.shortcuts import render
 from django.http import HttpResponse
@@ -15,6 +11,7 @@ from .models import CustomUser
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework.exceptions import AuthenticationFailed, ValidationError
 from rest_framework.permissions import IsAuthenticated
+
 
 @api_view(["POST"])
 def register_user(request):
@@ -87,6 +84,10 @@ def logout_view(request):
         return Response({"detail": "Successfully logged out"}, status=status.HTTP_200_OK)
     except Exception:
         raise ValidationError("Invalid refresh token")
+    
+    
+    
+        
 
 
 

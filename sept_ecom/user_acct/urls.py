@@ -15,5 +15,5 @@ urlpatterns = [
     path('update_profile/', vw. update_profile, name='update_profile'),
     path('change_password/', vw. change_password, name='change_password'),
     path('logout/', vw. logout_view, name='logout_out')
-    # path('login/', vw. login_page, name='custom_login'),
+    
 ]

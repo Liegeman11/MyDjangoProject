@@ -20,6 +20,7 @@ from django.urls import path, include
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from django.conf import settings
 from django.views.generic import TemplateView
+from . import views as vw
 
 
 urlpatterns = [
@@ -32,7 +33,8 @@ urlpatterns = [
     path("api-auth/", include("rest_framework.urls")), # for authetication in the browser 
     path('api/', include('cartApp.urls')),
     path('api/', include('orderApp.urls')),
-    path('api/payment/', include('paymentApp.urls')),
+    path('api/', include('paymentApp.urls')),
+    path('form_page/', vw.contact_page, name='form_page')
 
 
 ]

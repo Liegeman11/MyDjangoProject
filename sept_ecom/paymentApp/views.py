@@ -1,106 +1,103 @@
-from rest_framework import viewsets, status
+from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
-from django.shortcuts import get_object_or_404
-from datetime import timedelta
 from django.utils import timezone
-
+from django.db import transaction
 from .models import Payment
-from .serializers import PaymentSerializer
 from orderApp.models import Order
+from .serializers import PaymentSerializer, MakePaymentSerializer
+import uuid
 
 
 class PaymentViewSet(viewsets.ModelViewSet):
-    queryset = Payment.objects.all()
+    queryset = Payment.objects.all().order_by('-created_at')
     serializer_class = PaymentSerializer
-    permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        return Payment.objects.filter(user=self.request.user)
+        """Return only the payments of the logged-in user."""
+        user = self.request.user
+        if user.is_staff:
+            return Payment.objects.all().order_by('-created_at')
+        return Payment.objects.filter(user=user).order_by('-created_at')
 
+    # POST: /api/payment/make/
     @action(detail=False, methods=['post'], url_path='make')
+    @transaction.atomic
     def make_payment(self, request):
-        """
-        Create a payment for an existing order.
-        """
-        user = request.user
-        order_id = request.data.get('order_id')
-        payment_method = request.data.get('payment_method')
+        serializer = MakePaymentSerializer(data=request.data)
+        if serializer.is_valid():
+            order_id = serializer.validated_data['order_id']
+            payment_method = serializer.validated_data['payment_method']
 
-        if not order_id:
-            return Response({"error": "Order ID is required."}, status=status.HTTP_400_BAD_REQUEST)
-        if not payment_method:
-            return Response({"error": "Payment method is required."}, status=status.HTTP_400_BAD_REQUEST)
+            try:
+                order = Order.objects.select_for_update().get(id=order_id, user=request.user)
+            except Order.DoesNotExist:
+                return Response({"error": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        order = get_object_or_404(Order, id=order_id, user=user)
+            if order.status == 'PAID':
+                return Response({"error": "This order is already paid."}, status=status.HTTP_400_BAD_REQUEST)
 
-        if order.status.lower() == "paid":
-            return Response({"error": "Order has already been paid for."}, status=status.HTTP_400_BAD_REQUEST)
+            # Create payment record
+            transaction_reference = f"TXN-{uuid.uuid4().hex[:10].upper()}"
+            payment = Payment.objects.create(
+                user=request.user,
+                order=order,
+                payment_method=payment_method,
+                transaction_reference=transaction_reference,
+                amount=order.total_price,
+                status='SUCCESS',
+                paid_at=timezone.now()
+            )
 
-        # Create the payment record
-        payment = Payment.objects.create(
-            user=user,
-            order=order,
-            amount=order.total_price,
-            payment_method=payment_method,
-            status="PENDING",
-        )
+            # Update order status
+            order.status = 'PAID'
+            order.save()
 
-        # Optionally update order status
-        order.status = "PAID"
-        order.save()
+            return Response(
+                PaymentSerializer(payment).data,
+                status=status.HTTP_201_CREATED
+            )
 
-        serializer = PaymentSerializer(payment)
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
+    # /api/payment/{id}/confirm/
     @action(detail=True, methods=['post'], url_path='confirm')
     def confirm_payment(self, request, pk=None):
-        """
-        Confirm a payment (mark it as completed).
-        """
-        payment = get_object_or_404(self.get_queryset(), pk=pk)
+        try:
+            payment = Payment.objects.get(pk=pk, user=request.user)
+        except Payment.DoesNotExist:
+            return Response({"error": "Payment not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        if payment.status == "COMPLETED":
-            return Response({"error": "This payment is already confirmed."}, status=status.HTTP_400_BAD_REQUEST)
+        if payment.status == 'SUCCESS':
+            return Response({"message": "Payment already confirmed."}, status=status.HTTP_200_OK)
 
-        payment.status = "COMPLETED"
-        payment.confirmed_at = timezone.now()
+        payment.status = 'SUCCESS'
+        payment.paid_at = timezone.now()
         payment.save()
 
-        # Update the related order
-        payment.order.status = "PAID"
+        # Update related order
+        payment.order.status = 'PAID'
         payment.order.save()
 
-        return Response({
-            "message": "Payment confirmed successfully.",
-            "payment": PaymentSerializer(payment).data
-        }, status=status.HTTP_200_OK)
+        return Response({"message": "Payment confirmed successfully."}, status=status.HTTP_200_OK)
 
+    # /api/payment/{id}/refund/
     @action(detail=True, methods=['post'], url_path='refund')
     def refund_payment(self, request, pk=None):
-        """
-        Refund a completed payment (only within 7 days).
-        """
-        payment = get_object_or_404(self.get_queryset(), pk=pk)
+        try:
+            payment = Payment.objects.get(pk=pk, user=request.user)
+        except Payment.DoesNotExist:
+            return Response({"error": "Payment not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        if payment.status != "COMPLETED":
-            return Response({"error": "Only completed payments can be refunded."}, status=status.HTTP_400_BAD_REQUEST)
+        if payment.status != 'SUCCESS':
+            return Response({"error": "Only successful payments can be refunded."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Refund allowed within 7 days
-        if timezone.now() - payment.confirmed_at > timedelta(days=7):
-            return Response({"error": "Refund period has expired (7 days)."}, status=status.HTTP_400_BAD_REQUEST)
-
-        # Update statuses
-        payment.status = "REFUNDED"
+        # Update payment & order
+        payment.status = 'REFUNDED'
         payment.refunded_at = timezone.now()
         payment.save()
 
-        order = payment.order
-        order.status = "REFUNDED"
-        order.save()
+        payment.order.status = 'REFUNDED'
+        payment.order.save()
 
-        return Response({
-            "message": "Payment refunded successfully.",
-            "payment": PaymentSerializer(payment).data
-        }, status=status.HTTP_200_OK)
+        return Response({"message": "Payment refunded successfully."}, status=status.HTTP_200_OK)

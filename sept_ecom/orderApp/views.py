@@ -8,7 +8,6 @@ from .models import Order, OrderItem
 from .serializers import OrderSerializer
 from cartApp.models import Cart, CartItem
 
-
 class OrderViewSet(viewsets.ModelViewSet):
     queryset = Order.objects.all()
     serializer_class = OrderSerializer
